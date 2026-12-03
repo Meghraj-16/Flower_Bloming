@@ -1,0 +1,622 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>3D Rose — Bud to Bloom</title>
+<style>
+  html, body { margin:0; width:100%; height:100%; overflow:hidden; background:#08050f; }
+  body { font-family: system-ui, sans-serif; }
+  #stage { width:100%; height:100%; display:block; }
+  #panel {
+    position:fixed; z-index:20; left:50%; bottom:18px; transform:translateX(-50%);
+    display:flex; flex-wrap:wrap; justify-content:center; max-width:94vw;
+    pointer-events:auto; gap:9px; align-items:center; padding:9px 13px;
+    color:#f8dff0; background:rgba(18,9,27,.72); border:1px solid rgba(213,27,210,.35);
+    border-radius:16px; backdrop-filter:blur(12px); font-size:12px;
+    box-shadow:0 0 24px rgba(129,37,217,.16);
+  }
+  button {
+    cursor:pointer; touch-action:manipulation; pointer-events:auto;
+    color:#fff; background:linear-gradient(110deg,#f0168c,#8125d9);
+    border:0; border-radius:10px; padding:8px 12px; font-weight:600;
+  }
+  #scrub { width:190px; accent-color:#f0168c; }
+  #stageName { min-width:210px; text-align:left; }
+  #error {
+    display:none; position:fixed; z-index:30; left:12px; right:12px; top:48px;
+    padding:12px; border-radius:10px; color:#fff; background:rgba(100,12,45,.94);
+    font:13px/1.45 system-ui,sans-serif; white-space:pre-wrap;
+  }
+  #hint { position:fixed; z-index:5; top:14px; left:0; width:100%; text-align:center;
+    color:rgba(245,210,240,.75); font-size:12px; letter-spacing:.12em; pointer-events:none; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="hint">3D NEON ROSE · BUD TO BLOOM · DRAG TO ROTATE · PINCH / SCROLL TO ZOOM</div>
+<div id="error"></div>
+<div id="panel">
+  <button type="button" id="replay">Replay bloom</button>
+  <button type="button" id="pause">Pause</button>
+  <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Bloom timeline">
+  <span id="stageName">Bud rising on the stem</span>
+  <label for="musicFile" style="cursor:pointer;color:#f8dff0;background:rgba(129,37,217,.35);border:1px solid rgba(213,27,210,.45);border-radius:10px;padding:8px 10px;">
+    Choose music
+  </label>
+  <input type="file" id="musicFile" accept="audio/*" hidden>
+  <button type="button" id="musicToggle">Music: off</button>
+  <label style="display:flex;align-items:center;gap:5px;">
+    <span>Vol</span>
+    <input type="range" id="musicVolume" min="0" max="100" value="45" style="width:75px;accent-color:#f0168c" aria-label="Music volume">
+  </label>
+  <span id="musicName" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">No track selected</span>
+</div>
+<audio id="bloomAudio" preload="auto"></audio>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+<script>
+window.addEventListener('error', (event) => {
+  const box = document.getElementById('error');
+  if (box) {
+    box.style.display = 'block';
+    box.textContent = 'The 3D scene encountered an error: ' +
+      (event.message || 'Unable to load a script') +
+      '\nTry running this file with VS Code Live Server and check your internet connection.';
+  }
+});
+window.addEventListener('unhandledrejection', (event) => {
+  const box = document.getElementById('error');
+  if (box) {
+    box.style.display = 'block';
+    box.textContent = 'The 3D scene could not start: ' +
+      (event.reason?.message || String(event.reason)) +
+      '\nTry VS Code Live Server and check your internet connection.';
+  }
+});
+</script>
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js';
+import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js';
+import { EffectComposer } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/postprocessing/UnrealBloomPass.js';
+
+/* ------------------------------------------------------------------ *
+ *  Renderer / scene / camera
+ * ------------------------------------------------------------------ */
+const canvas = document.querySelector('#stage');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true, alpha:false});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.12;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x08050f);
+scene.fog = new THREE.FogExp2(0x08050f, 0.03);
+
+const camera = new THREE.PerspectiveCamera(37, innerWidth/innerHeight, 0.1, 100);
+camera.position.set(1.2, 0.2, innerWidth/innerHeight < 0.9 ? 13 : 9.6);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.055;
+controls.minDistance = 3.5;
+controls.maxDistance = 16;
+controls.target.set(0, -1.35, 0);
+controls.enablePan = false;
+
+scene.add(new THREE.AmbientLight(0x8e668d, 1.0));
+const key = new THREE.PointLight(0xffc4d5, 95, 24); key.position.set(-3,2.6,6); scene.add(key);
+const fill = new THREE.PointLight(0x9d4dff, 42, 18); fill.position.set(4,-0.4,3); scene.add(fill);
+const rim = new THREE.PointLight(0xff248f, 55, 18); rim.position.set(0,-1.8,-3); scene.add(rim);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene,camera));
+composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth,innerHeight), 1.0, 0.6, 0.2));
+
+/* ------------------------------------------------------------------ *
+ *  Petal maths
+ *
+ *  Every petal is ONE surface that is re-shaped each frame by an
+ *  "open" value o in [0,1]:
+ *    o = 0  closed bud  : petal is almost vertical, wrapped around the
+ *                         axis like a rolled shell, tip leaning inward
+ *    o = 1  open bloom  : petal splays outward, cross-section relaxes to
+ *                         a shallow cup, upper rim rolls back
+ *  Petals follow golden-angle phyllotaxis (137.5 deg) with a slowly growing
+ *  radius, so they nest in a spiral exactly like the reference rose.
+ * ------------------------------------------------------------------ */
+// <<MATH
+const ROWS = 28, COLS = 18;
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const smooth = (a, b, x) => { const t = clamp01((x-a)/(b-a)); return t*t*(3-2*t); };
+const profile = u => Math.pow(Math.max(0, Math.sin(Math.PI*Math.pow(u,.82))), .58) * (0.68 + 0.32*u);
+
+// Outline order around the petal edge: left side, rounded tip, right side.
+const PERIM = [];
+for (let i=0;i<=ROWS;i++) PERIM.push(i*(COLS+1));
+for (let j=1;j<=COLS;j++) PERIM.push(ROWS*(COLS+1)+j);
+for (let i=ROWS-1;i>=0;i--) PERIM.push(i*(COLS+1)+COLS);
+
+const _m = new THREE.Matrix4(), _X = new THREE.Vector3(), _Y = new THREE.Vector3(), _Z = new THREE.Vector3();
+// Local frame of a petal: X along the petal, Y across it (tangential), Z = concave side (towards the axis).
+function orient(pivot, az, E) {
+  const cE=Math.cos(E), sE=Math.sin(E), ca=Math.cos(az), sa=Math.sin(az);
+  _X.set(cE*ca, sE, cE*sa);
+  _Y.set(sa, 0, -ca);
+  _Z.set(-sE*ca, cE, -sE*sa);
+  _m.makeBasis(_X, _Y, _Z);
+  pivot.quaternion.setFromRotationMatrix(_m);
+}
+
+function makeSurface(P, material, colorFn, edgeMat) {
+  const n = (ROWS+1)*(COLS+1);
+  P.pos = new Float32Array(n*3);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(P.pos, 3));
+  const col = new Float32Array(n*3), c = new THREE.Color();
+  const idx = [];
+  for (let i=0;i<=ROWS;i++) for (let j=0;j<=COLS;j++) {
+    colorFn(i/ROWS, j/COLS*2-1, c);
+    col.set([c.r,c.g,c.b], (i*(COLS+1)+j)*3);
+  }
+  for (let i=0;i<ROWS;i++) for (let j=0;j<COLS;j++) {
+    const a=i*(COLS+1)+j, b=a+COLS+1;
+    idx.push(a,b,a+1, b,b+1,a+1);
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(col,3));
+  geo.setIndex(idx);
+  P.geo = geo;
+  P.pivot = new THREE.Group();
+  P.mesh = new THREE.Mesh(geo, material);
+  P.mesh.frustumCulled = false;              // the shape changes every frame
+  P.pivot.add(P.mesh);
+  if (edgeMat) {
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(new Float32Array(PERIM.length*3),3));
+    P.line = new THREE.Line(lg, edgeMat);
+    P.line.frustumCulled = false;
+    P.pivot.add(P.line);
+  }
+  P.o = -1; P.g = -1;
+  return P;
+}
+
+const CX = new Float32Array(ROWS+1), CZ = new Float32Array(ROWS+1), CA = new Float32Array(ROWS+1);
+function updateSurface(P, o) {
+  const Ls = P.L*(P.lc + (1-P.lc)*o);        // petals lengthen while opening
+  const Ws = P.W*(P.wc + (1-P.wc)*o);
+  const lean = (1-o)*P.lean, cup = o*P.cup, roll = o*P.roll*1.9;
+  // Angle of the petal's centre-line (positive = bends towards the flower axis)
+  const alpha = u => lean*Math.pow(u,1.2) + cup*u - roll*Math.pow(Math.max(0,u-.45),1.6);
+
+  const du = 1/ROWS;
+  let cx=0, cz=0;
+  CX[0]=0; CZ[0]=0; CA[0]=alpha(0);
+  for (let i=1;i<=ROWS;i++) {
+    const a = alpha((i-.5)*du);
+    cx += Ls*du*Math.cos(a); cz += Ls*du*Math.sin(a);
+    CX[i]=cx; CZ[i]=cz; CA[i]=alpha(i*du);
+  }
+
+  const pos = P.pos; let k = 0;
+  for (let i=0;i<=ROWS;i++) {
+    const u = i*du, Wp = Ws*profile(u);
+    const psiC = Math.min(2.3, Wp/P.Rc);                    // closed: wrap round the bud
+    const psiO = P.psiO*(1-u) - P.edgeRoll*u*u;             // open: shallow cup, rim rolls back
+    const psi  = (1-o)*psiC + o*psiO;
+    const sa = Math.sin(CA[i]), ca = Math.cos(CA[i]);
+    for (let j=0;j<=COLS;j++) {
+      const v = j/COLS*2-1, x = psi*v;
+      let s1, c1;
+      if (Math.abs(x) < 1e-4) { s1 = 1; c1 = x*.5; }
+      else { s1 = Math.sin(x)/x; c1 = (1-Math.cos(x))/x; }
+      const yl = Wp*v*s1;
+      let zl = Wp*v*c1;
+      zl += o*P.ruffle*Math.sin(P.freq*u*6.2832 + P.ph + v*1.3)*Math.pow(Math.abs(v),1.5)*Math.sin(Math.PI*u);
+      pos[k++] = CX[i] - sa*zl;
+      pos[k++] = yl;
+      pos[k++] = CZ[i] + ca*zl;
+    }
+  }
+  P.geo.attributes.position.needsUpdate = true;
+  P.geo.computeVertexNormals();
+
+  if (P.line) {
+    const lp = P.line.geometry.attributes.position.array;
+    for (let m=0;m<PERIM.length;m++) {
+      const s = PERIM[m]*3;
+      lp[m*3]=pos[s]; lp[m*3+1]=pos[s+1]; lp[m*3+2]=pos[s+2];
+    }
+    P.line.geometry.attributes.position.needsUpdate = true;
+  }
+  if (P.drops) {
+    const nr = P.geo.attributes.normal.array;
+    const vis = smooth(.55, .95, o);
+    for (const d of P.drops) {
+      const s = (d.i*(COLS+1)+d.j)*3;
+      d.mesh.position.set(pos[s]+nr[s]*d.r*.6, pos[s+1]+nr[s+1]*d.r*.6, pos[s+2]+nr[s+2]*d.r*.6);
+      d.mesh.scale.setScalar(Math.max(.001, vis));
+      d.mesh.visible = vis > .01;
+    }
+  }
+  P.o = o;
+}
+
+// Parameters for the i-th of N petals (i = 0 is the innermost heart petal).
+const GOLDEN = 2.399963;
+function petalParams(i, N, rnd) {
+  const f = i/(N-1);
+  const r = 0.03 + 0.33*f;                                  // spiral: radius grows with i
+  return {
+    kind:'petal', i, f, r,
+    az: i*GOLDEN + 0.3 + (rnd()-.5)*.10,
+    L: 0.50 + 1.30*Math.pow(f,.85),
+    W: 0.24 + 0.46*Math.pow(f,.8),
+    lc: .66, wc: .85,                                       // closed size / open size
+    Rc: r + .06,                                            // radius the petal wraps round when closed
+    lean: .95 - .55*f,                                      // closed: tip leans over the centre
+    cup: .90*(1-f) + .30*f,                                 // open: inner petals stay cupped
+    roll: 1.2*Math.pow(f,1.3),                              // open: tips roll back
+    psiO: 1.05 - .55*f,
+    edgeRoll: .90*Math.pow(f,1.5),
+    ruffle: .03 + .03*f, freq: 2 + rnd()*1.5, ph: rnd()*6.28,
+    Ec: 1.50 - .06*f,                                       // closed elevation (nearly vertical)
+    Eo: 1.32 - 1.05*Math.pow(f,.9) + (rnd()-.5)*.08,        // open elevation
+    growStart: .15 + i*.045, growDur: 1.2,                  // heart petals form first
+    openStart: 3.3 + (N-1-i)*.11,                           // outer petals unfurl first
+    openDur: 3.4 + .8*(1-f),
+    y0: .14, rootShrink: .25
+  };
+}
+// MATH>>
+
+/* ------------------------------------------------------------------ *
+ *  Plant
+ * ------------------------------------------------------------------ */
+const plant = new THREE.Group();
+scene.add(plant);
+const head = new THREE.Group();
+plant.add(head);
+
+const neon = [0xf0168c, 0xd51bd2, 0x8125d9];
+const edgeMats = neon.map(c => new THREE.LineBasicMaterial({color:c, transparent:true, opacity:.2}));
+
+let seed = 7;
+const rnd = () => { seed = (seed*16807) % 2147483647; return (seed-1)/2147483646; };
+
+// Petal material: crimson velvet driven by vertex colours (dark at the base, lighter at tips/edges).
+const petalMat = new THREE.MeshPhysicalMaterial({
+  vertexColors:true, roughness:.45, metalness:0,
+  clearcoat:.35, clearcoatRoughness:.4,
+  sheen:.6, sheenColor:new THREE.Color(0xff3355), sheenRoughness:.5,
+  side:THREE.DoubleSide
+});
+const sepalMat = new THREE.MeshStandardMaterial({vertexColors:true, roughness:.78, side:THREE.DoubleSide});
+
+const cA = new THREE.Color(0x7d0a26), cB = new THREE.Color(0xb91838), cC = new THREE.Color(0xa6122f);
+const tipCol = new THREE.Color(0xe0305a);
+function petalColorFn(f, jitter) {
+  const base = f < .5 ? cA.clone().lerp(cB, f*2) : cB.clone().lerp(cC, (f-.5)*2);
+  base.offsetHSL(jitter[0]*.018, jitter[1]*.05, jitter[2]*.05);
+  return (u, v, out) => {
+    const shade = .30 + .70*smooth(0, .55, u);
+    out.copy(base).multiplyScalar(shade);
+    const hl = Math.pow(Math.abs(v),3)*.30 + Math.pow(u,3)*.28;
+    out.lerp(tipCol, hl*.55);
+  };
+}
+
+const items = [];                       // petals + sepals (all animated by applyTime)
+const N = 36;
+const dropMat = new THREE.MeshPhysicalMaterial({
+  color:0xfff0f4, roughness:.02, metalness:0, transparent:true, opacity:.5, clearcoat:1
+});
+const dropGeo = new THREE.SphereGeometry(1, 12, 9);
+
+for (let i=0;i<N;i++) {
+  const P = petalParams(i, N, rnd);
+  makeSurface(P, petalMat, petalColorFn(P.f, [rnd()-.5, rnd()-.5, rnd()-.5]), edgeMats[i%3]);
+  // Dew drops, like the reference photo, on the outer / middle petals.
+  if (i >= 14 && i % 2 === 0) {
+    P.drops = [];
+    const count = 1 + (i % 3 === 0 ? 1 : 0);
+    for (let d=0; d<count; d++) {
+      const r = .026 + rnd()*.026;
+      const mesh = new THREE.Mesh(dropGeo, dropMat);
+      mesh.scale.setScalar(r);
+      const rec = {i: 14 + Math.floor(rnd()*10), j: 6 + Math.floor(rnd()*7), r, mesh};
+      // pivot scale already shrinks it while growing; radius is applied through geometry scale
+      const holder = new THREE.Group(); holder.add(mesh);
+      mesh.scale.setScalar(r);
+      P.pivot.add(holder);
+      rec.mesh = holder; rec.inner = mesh;
+      P.drops.push(rec);
+    }
+  }
+  head.add(P.pivot);
+  items.push(P);
+}
+
+// Sepals: hug the bud at first, then fold downwards as it opens.
+for (let k=0;k<5;k++) {
+  const P = {
+    kind:'sepal', i:k, f:0, r:.40,
+    az: k*Math.PI*2/5 + .3,
+    L:.95, W:.17, lc:1, wc:1, Rc:.50,
+    lean:.35, cup:.25, roll:.5, psiO:.35, edgeRoll:0,
+    ruffle:0, freq:1, ph:0,
+    Ec:1.30, Eo:-.6,
+    growStart:0, growDur:1.0,
+    openStart:2.9, openDur:2.6,
+    y0:.08, rootShrink:0
+  };
+  makeSurface(P, sepalMat, (u,v,out) => {
+    out.setHex(0x2d5a24).lerp(new THREE.Color(0x5f8a38), smooth(.2,1,u)*.6);
+  }, null);
+  head.add(P.pivot);
+  items.push(P);
+}
+
+// Receptacle (the "hip") under the petals.
+const calyx = new THREE.Mesh(
+  new THREE.SphereGeometry(.42, 28, 18),
+  new THREE.MeshStandardMaterial({color:0x2b5a22, roughness:.8})
+);
+calyx.scale.set(1,.8,1);
+head.add(calyx);
+
+/* ---------------------------- stem ---------------------------- */
+const stemPts = [[-.05,-4.25,-.04],[-.12,-3.5,-.03],[.02,-2.7,-.04],[.08,-2.0,-.02],[0,-1.48,0]];
+const stemCurve = new THREE.CatmullRomCurve3(stemPts.map(p => new THREE.Vector3(...p)));
+const STEM_SEG = 90, STEM_RAD = 10;
+const stemMat = new THREE.MeshStandardMaterial({color:0x426329, roughness:.75});
+const stemMesh = new THREE.Mesh(new THREE.TubeGeometry(stemCurve, STEM_SEG, .055, STEM_RAD, false), stemMat);
+stemMesh.frustumCulled = false;
+plant.add(stemMesh);
+const stemRise = T => .30 + .70*(1 - Math.pow(1 - clamp01(T/3.4), 3));   // bud rises as the stem grows
+
+/* ---------------------------- leaves ---------------------------- */
+function leafGeometry(length, halfWidth, cup, curl=0) {
+  const rows=32, cols=24, positions=[], uvs=[], indices=[];
+  for(let i=0;i<=rows;i++){
+    const u=i/rows;
+    for(let j=0;j<=cols;j++){
+      const v=j/cols*2-1;
+      const widthProfile = Math.pow(Math.sin(Math.PI*Math.pow(u,.82)), .58) * (0.68 + 0.32*u);
+      const w=halfWidth*widthProfile*v;
+      const x=length*u;
+      const y=w + curl*u*u + 0.045*Math.sin(u*Math.PI*2)*v;
+      const bowl = cup * Math.sin(Math.PI*u);
+      const rimLift = 0.22 * Math.pow(Math.abs(v), 2.2) * Math.sin(Math.PI*u);
+      const tipRoll = 0.42 * Math.pow(u, 2.4);
+      const softRuffle = 0.045 * Math.sin(3*Math.PI*u + v*1.2) * Math.abs(v);
+      positions.push(x,y,bowl + rimLift + tipRoll + softRuffle); uvs.push(u,j/cols);
+    }
+  }
+  for(let i=0;i<rows;i++) for(let j=0;j<cols;j++){
+    const a=i*(cols+1)+j, b=a+cols+1;
+    indices.push(a,b,a+1,b,b+1,a+1);
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  g.setAttribute('uv',new THREE.Float32BufferAttribute(uvs,2));
+  g.setIndex(indices); g.computeVertexNormals();
+  return g;
+}
+const leaves = [];
+function makeLeaf(base, angle, length, width) {
+  const pivot = new THREE.Group();
+  pivot.position.set(...base); plant.add(pivot);
+  pivot.add(new THREE.Mesh(leafGeometry(length,width,.12,0),
+    new THREE.MeshStandardMaterial({color:0x31552a, roughness:.82, side:THREE.DoubleSide})));
+  const pts=[];
+  for(let i=0;i<=20;i++){const u=i/20;pts.push(new THREE.Vector3(length*u,0,.14*Math.sin(Math.PI*u)+.015));}
+  pivot.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts),30,.009,5,false),
+    new THREE.MeshStandardMaterial({color:0x91a85a})));
+  pivot.scale.setScalar(0.001);
+  // A leaf starts unfurling only once the growing stem has reached its node.
+  let sNeed = 0;
+  for (let k=0;k<=400;k++) { if (stemCurve.getPointAt(k/400).y >= base[1]) { sNeed = k/400; break; } }
+  let tReach = 0;
+  for (let T=0; T<=3.4; T+=.02) { tReach = T; if (stemRise(T) >= sNeed + .03) break; }
+  leaves.push({pivot, angle, tStart: Math.max(.4, tReach)});
+}
+makeLeaf([.02,-2.12,0], 2.70, 1.55, .42);
+makeLeaf([.04,-2.70,0], .42, 1.45, .39);
+makeLeaf([-.08,-3.35,0], 3.28, 1.28, .34);
+makeLeaf([-.10,-3.75,0], -.35, 1.18, .32);
+
+/* ---------------------------- dust ---------------------------- */
+const dustGeo=new THREE.BufferGeometry();
+const dustPositions=[];
+for(let i=0;i<180;i++) dustPositions.push((Math.random()-.5)*9,(Math.random()-.5)*9-1,(Math.random()-.5)*3);
+dustGeo.setAttribute('position',new THREE.Float32BufferAttribute(dustPositions,3));
+const dust=new THREE.Points(dustGeo,new THREE.PointsMaterial({color:0xd44cc5,size:.018,transparent:true,opacity:.65}));
+scene.add(dust);
+
+plant.position.y = .2;
+
+/* ------------------------------------------------------------------ *
+ *  Timeline  (everything is a pure function of time T, so the slider
+ *  can scrub forwards and backwards)
+ *
+ *    0.0 – 3.4 s   stem grows, bud rises, heart petals form first
+ *    2.9 – 5.5 s   sepals peel away and fold down
+ *    3.3 – 11.5 s  petals open layer by layer, outermost first,
+ *                  tips roll back, heart stays tightly spiralled
+ * ------------------------------------------------------------------ */
+const TOTAL = 12.5;
+const easeOut = t => 1 - Math.pow(1-t, 3);
+const easeIO  = t => .5 - .5*Math.cos(Math.PI*t);
+
+function applyTime(T) {
+  // stem + rising head
+  const seg = Math.max(1, Math.floor(stemRise(T)*STEM_SEG));
+  stemMesh.geometry.setDrawRange(0, seg*STEM_RAD*6);
+  head.position.copy(stemCurve.getPointAt(seg/STEM_SEG));
+
+  for (const P of items) {
+    const g = easeOut(clamp01((T - P.growStart)/P.growDur));
+    const o = easeIO(clamp01((T - P.openStart)/P.openDur));
+    P.pivot.visible = g > .002;
+    P.pivot.scale.setScalar(Math.max(.001, g));
+    if (Math.abs(o - P.o) > 1e-4) updateSurface(P, o);
+    orient(P.pivot, P.az, P.Ec + (P.Eo - P.Ec)*o);
+    const rr = P.r*(1 - P.rootShrink*o);
+    P.pivot.position.set(rr*Math.cos(P.az), P.y0, rr*Math.sin(P.az));
+  }
+  for (const L of leaves) {
+    const e = easeOut(clamp01((T - L.tStart)/1.8));
+    L.pivot.visible = e > .002;
+    L.pivot.scale.setScalar(Math.max(.001, e));
+    L.pivot.rotation.z = Math.PI/2 + (L.angle - Math.PI/2)*e;     // leaves unfold away from the stem
+  }
+  const glow = clamp01((T - 3.3)/7);
+  for (const m of edgeMats) m.opacity = .15 + .75*glow;
+}
+
+function stageLabel(T) {
+  if (T < 2.9)  return 'Bud rising on the stem';
+  if (T < 5.5)  return 'Sepals parting, outer petals loosen';
+  if (T < 9.5)  return 'Petals unfurl layer by layer';
+  return 'Full bloom';
+}
+
+/* ------------------------------------------------------------------ *
+ *  Loop + UI
+ * ------------------------------------------------------------------ */
+const clock = new THREE.Clock();
+let elapsed = 0, paused = false, dragging = false;
+const scrub = document.querySelector('#scrub');
+const stageName = document.querySelector('#stageName');
+const replayButton = document.querySelector('#replay');
+const pauseButton = document.querySelector('#pause');
+
+// Optional user-selected soundtrack. The audio file stays on the user's device;
+// it is not uploaded anywhere. Selecting a new track replaces the previous one.
+const bloomAudio = document.querySelector('#bloomAudio');
+const musicFile = document.querySelector('#musicFile');
+const musicToggle = document.querySelector('#musicToggle');
+const musicVolume = document.querySelector('#musicVolume');
+const musicName = document.querySelector('#musicName');
+let selectedMusicUrl = null;
+let musicEnabled = false;
+
+bloomAudio.volume = Number(musicVolume.value) / 100;
+musicVolume.addEventListener('input', () => {
+  bloomAudio.volume = Number(musicVolume.value) / 100;
+});
+
+musicFile.addEventListener('change', () => {
+  const file = musicFile.files && musicFile.files[0];
+  if (!file) return;
+  if (selectedMusicUrl) URL.revokeObjectURL(selectedMusicUrl);
+  selectedMusicUrl = URL.createObjectURL(file);
+  bloomAudio.src = selectedMusicUrl;
+  bloomAudio.load();
+  bloomAudio.currentTime = 0;
+  musicEnabled = true;
+  musicToggle.textContent = 'Music: on';
+  musicName.textContent = file.name;
+  musicName.title = file.name;
+});
+
+async function startBloomMusic() {
+  if (!musicEnabled || !bloomAudio.src) return;
+  try {
+    bloomAudio.currentTime = 0;
+    await bloomAudio.play();
+  } catch (err) {
+    musicToggle.textContent = 'Tap music to play';
+    console.warn('Browser blocked audio playback:', err);
+  }
+}
+
+function pauseBloomMusic() {
+  bloomAudio.pause();
+}
+
+function resumeBloomMusic() {
+  if (!musicEnabled || !bloomAudio.src || elapsed >= TOTAL) return;
+  bloomAudio.play().catch(err => console.warn('Audio playback blocked:', err));
+}
+
+musicToggle.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (!bloomAudio.src) {
+    musicFile.click();
+    return;
+  }
+  musicEnabled = !musicEnabled;
+  if (musicEnabled && !paused && elapsed < TOTAL) {
+    await resumeBloomMusic();
+  } else {
+    pauseBloomMusic();
+  }
+  musicToggle.textContent = musicEnabled ? 'Music: on' : 'Music: off';
+});
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), .05);
+  if (!paused) elapsed = Math.min(TOTAL + 1000, elapsed + dt);
+  const T = Math.min(elapsed, TOTAL);
+  if (T >= TOTAL && !paused) pauseBloomMusic();
+  applyTime(T);
+  plant.rotation.y = -.20 + Math.sin(elapsed*.30)*.045;
+  plant.rotation.z = Math.sin(elapsed*.22)*.012;
+  if (!dragging) scrub.value = Math.round(T/TOTAL*1000);
+  stageName.textContent = stageLabel(T);
+  dust.rotation.y += dt*.018;
+  controls.update();
+  composer.render();
+}
+applyTime(0);
+animate();
+
+replayButton.addEventListener('click', (e) => {
+  e.stopPropagation();
+  elapsed = 0;
+  paused = false;
+  pauseButton.textContent = 'Pause';
+  if (musicEnabled) startBloomMusic();
+  else pauseBloomMusic();
+});
+pauseButton.addEventListener('click', (e) => {
+  e.stopPropagation();
+  paused = !paused;
+  pauseButton.textContent = paused ? 'Resume' : 'Pause';
+  if (paused) pauseBloomMusic();
+  else resumeBloomMusic();
+});
+scrub.addEventListener('pointerdown', () => { dragging = true; });
+addEventListener('pointerup', () => { dragging = false; });
+scrub.addEventListener('input', () => {
+  paused = true;
+  pauseButton.textContent = 'Resume';
+  pauseBloomMusic();
+  elapsed = scrub.value/1000*TOTAL;
+  // If the selected track is longer than the bloom timeline, align it to the
+  // same elapsed time when the user scrubs.
+  if (bloomAudio.src && Number.isFinite(bloomAudio.duration) && bloomAudio.duration > 0) {
+    bloomAudio.currentTime = Math.min(elapsed, Math.max(0, bloomAudio.duration - 0.05));
+  }
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight); composer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
